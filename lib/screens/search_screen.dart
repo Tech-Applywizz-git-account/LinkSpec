@@ -1,0 +1,427 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:go_router/go_router.dart';
+import '../api/search_manager.dart';
+import '../models/post.dart';
+import '../widgets/post_card.dart';
+import '../widgets/clay_container.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../providers/scroll_provider.dart';
+
+class SearchScreen extends ConsumerStatefulWidget {
+  final VoidCallback? onBack;
+  final bool autofocusSearch;
+  final bool searchOnlyConnections;
+  final String? initialQuery;
+
+  const SearchScreen({
+    Key? key,
+    this.onBack,
+    this.autofocusSearch = false,
+    this.searchOnlyConnections = false,
+    this.initialQuery,
+    this.scrollController,
+  }) : super(key: key);
+  final ScrollController? scrollController;
+
+  @override
+  ConsumerState<SearchScreen> createState() => _SearchScreenState();
+}
+
+class _SearchScreenState extends ConsumerState<SearchScreen>
+    with SingleTickerProviderStateMixin {
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+
+  List<Post> _postResults = [];
+  List<Map<String, dynamic>> _peopleResults = [];
+  List<String> _trendingTags = [];
+  bool _isLoading = false;
+  bool _hasSearched = false;
+  String? _errorMsg;
+
+  late TabController _tabController;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController =
+        TabController(length: widget.searchOnlyConnections ? 1 : 2, vsync: this);
+
+    if (widget.initialQuery != null && widget.initialQuery!.isNotEmpty) {
+      _searchController.text = widget.initialQuery!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _performSearch(widget.initialQuery!);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _searchFocus.dispose();
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _performSearch(String rawQuery) async {
+    if (!SearchManager.isValidQuery(rawQuery)) {
+      setState(() {
+        _errorMsg = 'Please enter at least 2 characters to search.';
+        _hasSearched = false;
+      });
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+      _hasSearched = true;
+      _errorMsg = null;
+    });
+
+    try {
+      final List<Post> postsData;
+      if (!widget.searchOnlyConnections) {
+        postsData = await SearchManager.searchPosts(rawQuery);
+      } else {
+        postsData = [];
+      }
+
+      final trending = SearchManager.extractTrendingTags(postsData);
+
+      final peopleData = await SearchManager.searchPeople(rawQuery);
+
+      if (mounted) {
+        setState(() {
+          _postResults   = postsData;
+          _peopleResults = peopleData;
+          _trendingTags  = trending;
+          _isLoading     = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _errorMsg = 'Search failed: $e';
+        });
+      }
+    }
+  }
+
+  void _onTagTap(String tag) {
+    _searchController.text = tag;
+    _performSearch(tag);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          color: Colors.white,
+          child: Row(
+            children: [
+              IconButton(
+                icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.blue),
+                onPressed: widget.onBack ?? () => context.go('/home'),
+              ),
+              Expanded(
+                child: ClayContainer(
+                  borderRadius: 12,
+                  emboss: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: TextField(
+                    controller: _searchController,
+                    focusNode: _searchFocus,
+                    autofocus: widget.autofocusSearch,
+                    decoration: InputDecoration(
+                      hintText: 'Search #hashtags or people...',
+                      border: InputBorder.none,
+                      hintStyle: const TextStyle(fontSize: 14, color: Color(0xFF8E8E93)),
+                      suffixIcon: _searchController.text.isNotEmpty 
+                        ? IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 20), 
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() {
+                                _hasSearched = false;
+                                _postResults = [];
+                                _peopleResults = [];
+                              });
+                            }
+                          ) 
+                        : null,
+                    ),
+                    onChanged: (val) {
+                      if (val.isEmpty && _hasSearched) {
+                        setState(() => _hasSearched = false);
+                      }
+                    },
+                    onSubmitted: _performSearch,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_hasSearched)
+          Container(
+            color: Colors.white,
+            child: widget.searchOnlyConnections
+                ? TabBar(
+                    controller: _tabController,
+                    labelColor: Colors.blue[700],
+                    unselectedLabelColor: Colors.grey,
+                    indicatorColor: Colors.blue[700],
+                    indicatorWeight: 3,
+                    tabs: const [Tab(text: 'Unites')],
+                  )
+                : TabBar(
+                    controller: _tabController,
+                    labelColor: Colors.blue[700],
+                    unselectedLabelColor: Colors.grey,
+                    indicatorColor: Colors.blue[700],
+                    indicatorWeight: 3,
+                    tabs: const [
+                      Tab(text: 'Posts'),
+                      Tab(text: 'People'),
+                    ],
+                  ),
+          ),
+        Expanded(
+          child: Stack(
+            children: [
+              _buildDiscoveryPane(),
+              if (_hasSearched)
+                Container(
+                  color: const Color(0xFFF5F5F7),
+                  child: _buildSearchResults(),
+                ),
+              Positioned(
+                bottom: 80,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  child: Opacity(
+                    opacity: _hasSearched ? 0.05 : 0.35,
+                    child: SvgPicture.asset(
+                      'assets/svg/undraw_searching_no1g.svg',
+                      height: 350,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ),
+              ),
+              if (_errorMsg != null)
+                Positioned(
+                  top: 12,
+                  left: 20,
+                  right: 20,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    decoration: BoxDecoration(color: Colors.red[50], borderRadius: BorderRadius.circular(8)),
+                    child: Text(
+                      _errorMsg!,
+                      style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDiscoveryPane() {
+    return SingleChildScrollView(
+      controller: widget.scrollController ?? ref.read(globalScrollControllerProvider),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_trendingTags.isNotEmpty) ...[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 24, 20, 10),
+              child: Text(
+                'TRENDING TAGS',
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                  color: Colors.grey,
+                  letterSpacing: 1.2,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: _trendingTags
+                    .map((tag) => _StaticTagChip(tag: tag, onTap: _onTagTap))
+                    .toList(),
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 24, 20, 10),
+            child: Text(
+              'SEARCH BY HASHTAG',
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+                color: Colors.grey,
+                letterSpacing: 1.2,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _StaticTagChip(tag: '#Medical', onTap: _onTagTap),
+                _StaticTagChip(tag: '#Software', onTap: _onTagTap),
+                _StaticTagChip(tag: '#Legal', onTap: _onTagTap),
+                _StaticTagChip(tag: '#Engineering', onTap: _onTagTap),
+                _StaticTagChip(tag: '#Finance', onTap: _onTagTap),
+              ],
+            ),
+          ),
+          const SizedBox(height: 32),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSearchResults() {
+    if (_isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    return TabBarView(
+      controller: _tabController,
+      children: [
+        if (!widget.searchOnlyConnections)
+          _postResults.isEmpty
+              ? _buildEmptyState('No posts found for "${_searchController.text}".\nTry a hashtag like #Medical')
+              : ListView.separated(
+                  controller: widget.scrollController ?? ref.read(globalScrollControllerProvider),
+                  padding: const EdgeInsets.all(16),
+                  itemCount: _postResults.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 16),
+                  itemBuilder: (context, index) =>
+                      PostCard(post: _postResults[index]),
+                ),
+
+        _peopleResults.isEmpty
+            ? _buildEmptyState('No ${widget.searchOnlyConnections ? 'unites' : 'people'} found for "${_searchController.text}"')
+            : ListView.separated(
+                controller: widget.scrollController ?? ref.read(globalScrollControllerProvider),
+                padding: const EdgeInsets.all(16),
+                itemCount: _peopleResults.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 12),
+                itemBuilder: (context, index) {
+                  final person = _peopleResults[index];
+                  final String avatarUrl = person['avatar_url'] as String? ?? '';
+                  final String fullName = person['full_name'] as String? ?? 'User';
+                  return GestureDetector(
+                    onTap: () {
+                      final pid = person['id']?.toString() ?? '';
+                      if (pid.isNotEmpty) context.push('/profile/$pid');
+                    },
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFE8EAED), width: 0.5),
+                        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 6, offset: const Offset(0, 1))],
+                      ),
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 24,
+                            backgroundImage: avatarUrl.isNotEmpty ? NetworkImage(avatarUrl) : null,
+                            child: avatarUrl.isEmpty ? Text(fullName.isNotEmpty ? fullName[0].toUpperCase() : '?') : null,
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text(fullName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                                    if (person['verification_status'] == 'verified')
+                                      const Padding(padding: EdgeInsets.only(left: 4), child: Icon(Icons.verified, color: Colors.blue, size: 16)),
+                                  ],
+                                ),
+                                Text(
+                                  person['domain_id'] ?? 'Professional',
+                                  style: TextStyle(color: Colors.blue[700], fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                                if (person['bio'] != null)
+                                  Text(
+                                    person['bio'],
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: Colors.grey[600], fontSize: 13),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.chevron_right, color: Colors.grey),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+      ],
+    );
+  }
+
+  Widget _buildEmptyState(String message) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.search_off_rounded, size: 60, color: Colors.grey[400]),
+          const SizedBox(height: 16),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 40),
+            child: Text(message, textAlign: TextAlign.center, style: TextStyle(color: Colors.grey[600], fontSize: 15)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StaticTagChip extends StatelessWidget {
+  final String tag;
+  final void Function(String) onTap;
+  const _StaticTagChip({required this.tag, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () => onTap(tag),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Colors.grey.shade300),
+          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 4, offset: const Offset(0, 2))],
+        ),
+        child: Text(tag, style: const TextStyle(color: Color(0xFF444444), fontWeight: FontWeight.w600, fontSize: 13)),
+      ),
+    );
+  }
+}
